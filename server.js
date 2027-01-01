@@ -2,7 +2,8 @@ const express = require('express');
 const {
     default: makeWASocket,
     useMultiFileAuthState,
-    DisconnectReason
+    DisconnectReason,
+    fetchLatestBaileysVersion
 } = require('@whiskeysockets/baileys');
 const QRCode = require('qrcode');
 const pino = require('pino');
@@ -15,10 +16,11 @@ let connectionStatus = 'Memulakan sambungan WhatsApp...';
 
 async function connectToWhatsApp() {
     const { state, saveCreds } = await useMultiFileAuthState('auth_info_baileys');
+    const { version } = await fetchLatestBaileysVersion();
 
     const sock = makeWASocket({
+        version,
         auth: state,
-        printQRInTerminal: true,
         logger: pino({ level: 'silent' })
     });
 
@@ -101,4 +103,3 @@ app.listen(PORT, () => {
     console.log(`Server Bot Laksana berjalan di port ${PORT}`);
     connectToWhatsApp();
 });
-
