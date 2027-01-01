@@ -11,8 +11,64 @@ const pino = require('pino');
 const app = express();
 const PORT = process.env.PORT || 10000;
 
+// Gantikan dengan URL sebenar sistem tempahan / website anda bila sudah ada
+const BOOKING_URL = process.env.BOOKING_URL || 'https://laksana-wa-bot.onrender.com';
+
 let qrCodeDataUrl = null;
 let connectionStatus = 'Memulakan sambungan WhatsApp...';
+
+const MENU_TEXT =
+    '*Laksana Barbershop (Permatang Pauh)*\n' +
+    '• Normal cut / Normal fade: RM 15\n' +
+    '• Detailing fade: RM 18\n' +
+    '• Extra Detail Fade + styling: RM 20–22\n' +
+    '• Servis colour sahaja: RM 25\n' +
+    '• Colour sahaja: RM 50\n' +
+    '• Keratin: RM 85\n' +
+    '• Colour Rambut + bleaching: RM 100\n' +
+    '• Kerinting: RM 145\n\n' +
+    'Waktu operasi: 10:00 AM–5:00 PM & 5:00 PM–12:00 AM\n' +
+    'Telefon: 017-473 0433 | TikTok: @laksanabarber';
+
+function buildReply(rawText) {
+    const t = rawText.toLowerCase().trim();
+
+    if (/^(hai|hi|hello|assalamualaikum|salam|wsalam)/.test(t)) {
+        return (
+            'Waalaikumussalam / Hai! Selamat datang ke *Laksana Barbershop*.\n\n' +
+            'Taip:\n' +
+            '• *harga* — senarai servis & harga\n' +
+            '• *booking* — pautan / cara tempahan\n' +
+            '• *waktu* — waktu operasi & lokasi'
+        );
+    }
+
+    if (t.includes('harga') || t.includes('price') || t.includes('rate') || t.includes('cut') || t.includes('fade')) {
+        return MENU_TEXT;
+    }
+
+    if (t.includes('booking') || t.includes('tempah') || t.includes('slot') || t.includes('book') || t.includes('mcm')) {
+        return (
+            'Untuk tempahan slot *Laksana Barbershop*:\n' +
+            `Pautan: ${BOOKING_URL}\n\n` +
+            'Atau nyatakan *nama, tarikh, masa & jenis servis* di sini, dan hubungi *017-473 0433* untuk pengesahan.'
+        );
+    }
+
+    if (t.includes('waktu') || t.includes('buka') || t.includes('tutup') || t.includes('lokasi') || t.includes('alamat') || t.includes('mana')) {
+        return (
+            '*Lokasi:* Kampung Kota, Permatang Pauh, Pulau Pinang\n' +
+            '*Syif:* 10:00 AM–5:00 PM & 5:00 PM–12:00 AM\n' +
+            '*Hubungi:* 017-473 0433'
+        );
+    }
+
+    return (
+        'Terima kasih kerana menghubungi *Laksana Barbershop*.\n\n' +
+        MENU_TEXT +
+        `\n\nTempahan: ${BOOKING_URL}`
+    );
+}
 
 async function connectToWhatsApp() {
     const { state, saveCreds } = await useMultiFileAuthState('auth_info_baileys');
@@ -63,12 +119,7 @@ async function connectToWhatsApp() {
 
         if (!text) return;
 
-        const reply = text.toLowerCase().trim();
-        if (reply === 'hai' || reply === 'hi' || reply === 'assalamualaikum' || reply === 'salam') {
-            await sock.sendMessage(sender, {
-                text: 'Waalaikumussalam / Hai! Selamat datang ke *Laksana Barbershop*.\n\nAda apa yang boleh kami bantu hari ini? (Contoh: tanya harga, waktu operasi, atau booking slot)'
-            });
-        }
+        await sock.sendMessage(sender, { text: buildReply(text) });
     });
 }
 
