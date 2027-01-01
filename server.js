@@ -9,65 +9,99 @@ const QRCode = require('qrcode');
 const pino = require('pino');
 
 const app = express();
-const PORT = process.env.PORT || 10000;
+app.use(express.json());
 
-// Gantikan dengan URL sebenar sistem tempahan / website anda bila sudah ada
-const BOOKING_URL = process.env.BOOKING_URL || 'https://laksana-wa-bot.onrender.com';
+const PORT = process.env.PORT || 10000;
+const BOOKING_URL = process.env.BOOKING_URL || 'https://playful-toffee-a4f889.netlify.app';
+const SITE_DATA_URL = process.env.SITE_DATA_URL || '';
+const GEMINI_API_KEY = process.env.GEMINI_API_KEY || '';
 
 let qrCodeDataUrl = null;
 let connectionStatus = 'Memulakan sambungan WhatsApp...';
+let isConnected = false;
+let cachedSiteData = null;
+let lastFetchedAt = 0;
 
-const MENU_TEXT =
-    '*Laksana Barbershop (Permatang Pauh)*\n' +
-    '• Normal cut / Normal fade: RM 15\n' +
-    '• Detailing fade: RM 18\n' +
-    '• Extra Detail Fade + styling: RM 20–22\n' +
-    '• Servis colour sahaja: RM 25\n' +
-    '• Colour sahaja: RM 50\n' +
-    '• Keratin: RM 85\n' +
-    '• Colour Rambut + bleaching: RM 100\n' +
-    '• Kerinting: RM 145\n\n' +
-    'Waktu operasi: 10:00 AM–5:00 PM & 5:00 PM–12:00 AM\n' +
-    'Telefon: 017-473 0433 | TikTok: @laksanabarber';
+app.use((req, res, next) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+    next();
+});
 
-function buildReply(rawText) {
-    const t = rawText.toLowerCase().trim();
+const FALLBACK_DATA = {
+    shopName: 'Laksana Barbershop',
+    location: 'Kampung Kota, Permatang Pauh, Pulau Pinang',
+    shifts: '10:00 AM–5:00 PM & 5:00 PM–12:00 AM',
+    phone: '017-473 0433',
+    tiktok: '@laksanabarber',
+    bookingUrl: BOOKING_URL,
+    services: [
+        'Normal cut / Normal fade: RM 15',
+        'Detailing fade: RM 18',
+        'Extra Detail Fade + styling: RM 20–22',
+        'Servis colour sahaja: RM 25',
+        'Colour sahaja: RM 50',
+        'Keratin: RM 85',
+        'Colour Rambut + bleaching: RM 100',
+        'Kerinting: RM 145'
+    ]
+};
 
-    if (/^(hai|hi|hello|assalamualaikum|salam|wsalam)/.test(t)) {
-        return (
-            'Waalaikumussalam / Hai! Selamat datang ke *Laksana Barbershop*.\n\n' +
-            'Taip:\n' +
-            '• *harga* — senarai servis & harga\n' +
-            '• *booking* — pautan / cara tempahan\n' +
-            '• *waktu* — waktu operasi & lokasi'
-        );
+async function getSiteData() {
+    const now = Date.now();
+    if (cachedSiteData && now - lastFetchedAt < 2 * 60 * 1000) {
+        return cachedSiteData;
     }
+    if (!SITE_DATA_URL) return FALLBACK_DATA;
 
-    if (t.includes('harga') || t.includes('price') || t.includes('rate') || t.includes('cut') || t.includes('fade')) {
-        return MENU_TEXT;
+    try {
+        const res = await fetch(SITE_DATA_URL, { signal: AbortSignal.timeout(5000) });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const json = await res.json();
+        cachedSiteData = { ...FALLBACK_DATA, ...json };
+        lastFetchedAt = now;
+        return cachedSiteData;
+    } catch {
+        return cachedSiteData || FALLBACK_DATA;
     }
+}
 
-    if (t.includes('booking') || t.includes('tempah') || t.includes('slot') || t.includes('book') || t.includes('mcm')) {
-        return (
-            'Untuk tempahan slot *Laksana Barbershop*:\n' +
-            `Pautan: ${BOOKING_URL}\n\n` +
-            'Atau nyatakan *nama, tarikh, masa & jenis servis* di sini, dan hubungi *017-473 0433* untuk pengesahan.'
-        );
-    }
+async function askGemini(userMessage, siteData) {
+    if (!GEMINI_API_KEY) return null;
 
-    if (t.includes('waktu') || t.includes('buka') || t.includes('tutup') || t.includes('lokasi') || t.includes('alamat') || t.includes('mana')) {
-        return (
-            '*Lokasi:* Kampung Kota, Permatang Pauh, Pulau Pinang\n' +
-            '*Syif:* 10:00 AM–5:00 PM & 5:00 PM–12:00 AM\n' +
-            '*Hubungi:* 017-473 0433'
-        );
-    }
+    const prompt = [
+        'Kamu staf WhatsApp Laksana Barbershop. Balas ringkas, mesra, dan natural seperti manusia.',
+        'Rujuk DATA SISTEM sahaja untuk harga, syif, lokasi, dan link tempahan. Jangan reka harga/slot.',
+        `DATA SISTEM: ${JSON.stringify(siteData)}`,
+        `MESEJ: ${userMessage}`
+    ].join('\n');
 
-    return (
-        'Terima kasih kerana menghubungi *Laksana Barbershop*.\n\n' +
-        MENU_TEXT +
-        `\n\nTempahan: ${BOOKING_URL}`
+    const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(GEMINI_API_KEY)}`,
+        {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }] }),
+            signal: AbortSignal.timeout(12000)
+        }
     );
+
+    if (!res.ok) throw new Error(`Gemini HTTP ${res.status}`);
+    const data = await res.json();
+    return data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || null;
+}
+
+function fallbackReply(rawText, siteData) {
+    const t = rawText.toLowerCase().trim();
+    const list = (siteData.services || []).map((s) => `• ${s}`).join('\n');
+
+    if (t.includes('harga') || t.includes('servis') || t.includes('cut') || t.includes('fade')) {
+        return `*${siteData.shopName}*\n${list}\n\nTempah: ${siteData.bookingUrl}`;
+    }
+    if (t.includes('booking') || t.includes('tempah') || t.includes('slot') || t.includes('giliran')) {
+        return `Semak giliran & booking di: ${siteData.bookingUrl}\nAtau hubungi ${siteData.phone}.`;
+    }
+    return `Hai! *${siteData.shopName}* (${siteData.location})\nSyif: ${siteData.shifts}\nInfo/Tempah: ${siteData.bookingUrl}`;
 }
 
 async function connectToWhatsApp() {
@@ -86,24 +120,24 @@ async function connectToWhatsApp() {
         const { connection, lastDisconnect, qr } = update;
 
         if (qr) {
+            isConnected = false;
             qrCodeDataUrl = await QRCode.toDataURL(qr);
-            connectionStatus = 'Sila imbas (scan) QR Code di bawah menggunakan WhatsApp anda.';
+            connectionStatus = 'Sila imbas QR Code menggunakan WhatsApp.';
         }
 
         if (connection === 'close') {
+            isConnected = false;
             const shouldReconnect =
                 lastDisconnect?.error?.output?.statusCode !== DisconnectReason.loggedOut;
             connectionStatus = shouldReconnect
-                ? 'Sambungan terputus. Sedang menyambung semula...'
-                : 'Anda telah log keluar. Sila refresh untuk QR baru.';
+                ? 'Terputus. Menyambung semula...'
+                : 'Log keluar. Refresh untuk QR baru.';
             qrCodeDataUrl = null;
-            if (shouldReconnect) {
-                setTimeout(connectToWhatsApp, 3000);
-            }
+            if (shouldReconnect) setTimeout(connectToWhatsApp, 3000);
         } else if (connection === 'open') {
+            isConnected = true;
             qrCodeDataUrl = null;
-            connectionStatus = 'BERJAYA! WhatsApp Bot Laksana Barbershop telah disambungkan.';
-            console.log('WhatsApp Berjaya Disambungkan!');
+            connectionStatus = 'BERJAYA! WhatsApp Bot Laksana Barbershop aktif.';
         }
     });
 
@@ -116,12 +150,36 @@ async function connectToWhatsApp() {
             msg.message.conversation ||
             msg.message.extendedTextMessage?.text ||
             '';
-
         if (!text) return;
 
-        await sock.sendMessage(sender, { text: buildReply(text) });
+        const siteData = await getSiteData();
+        let replyText = null;
+        try {
+            replyText = await askGemini(text, siteData);
+        } catch {
+            replyText = null;
+        }
+
+        await sock.sendMessage(sender, {
+            text: replyText || fallbackReply(text, siteData)
+        });
     });
 }
+
+app.get('/api/status', (req, res) => {
+    res.json({
+        connected: isConnected,
+        status: connectionStatus,
+        qrCodeDataUrl,
+        bookingUrl: BOOKING_URL,
+        siteDataUrl: SITE_DATA_URL || null
+    });
+});
+
+app.get('/api/bot-data', async (req, res) => {
+    const siteData = await getSiteData();
+    res.json(siteData);
+});
 
 app.get('/', (req, res) => {
     res.send(`
@@ -143,7 +201,7 @@ app.get('/', (req, res) => {
             <div class="card">
                 <h2>Bot WhatsApp Laksana Barbershop</h2>
                 <p class="status">${connectionStatus}</p>
-                ${qrCodeDataUrl ? `<img src="${qrCodeDataUrl}" alt="QR Code WhatsApp" />` : '<p>Halaman ini akan dikemas kini secara automatik setiap 10 saat.</p>'}
+                ${qrCodeDataUrl ? `<img src="${qrCodeDataUrl}" alt="QR Code WhatsApp" />` : '<p>Auto-refresh setiap 10 saat.</p>'}
             </div>
         </body>
         </html>
